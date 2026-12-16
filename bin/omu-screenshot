@@ -1,22 +1,40 @@
 #!/bin/bash
 # omu-screenshot: save to ~/Pictures/Screenshots and copy to the clipboard.
 # Usage: omu-screenshot [region|output]   (click the notification to annotate with satty, if installed)
+# Region uses flameshot when installed: drag, let go, adjust the box, then Enter (Esc cancels).
 dir="$(xdg-user-dir PICTURES 2>/dev/null || echo "$HOME/Pictures")/Screenshots"
 mkdir -p "$dir"
 file="$dir/screenshot-$(date +'%Y-%m-%d_%H-%M-%S').png"
 
 pkill -x slurp && exit 0
+pkill -x flameshot && exit 0
 
 case "${1:-region}" in
 output)
   geometry=$(hyprctl monitors -j | jq -r '.[] | select(.focused) | "\(.x),\(.y) \((.width / .scale) | floor)x\((.height / .scale) | floor)"')
   ;;
 *)
-  geometry=$(slurp 2>/dev/null) || exit 0
+  if command -v flameshot >/dev/null; then
+    # Own config dir so a flameshot used under GNOME keeps its settings (grim only works here)
+    cfg="$HOME/.config/omarchy-ubuntu/flameshot"
+    mkdir -p "$cfg/flameshot"
+    [[ -f $cfg/flameshot/flameshot.ini ]] || cat >"$cfg/flameshot/flameshot.ini" <<'INI'
+[General]
+useGrimAdapter=true
+disabledGrimWarning=true
+disabledTrayIcon=true
+showStartupLaunchMessage=false
+showDesktopNotification=false
+INI
+    XDG_CONFIG_HOME="$cfg" flameshot gui --raw >"$file" 2>/dev/null
+    [[ -s $file ]] || { rm -f "$file"; exit 0; }
+  else
+    geometry=$(slurp 2>/dev/null) || exit 0
+  fi
   ;;
 esac
 
-grim -g "$geometry" "$file" || exit 1
+[[ -n ${geometry:-} ]] && { grim -g "$geometry" "$file" || exit 1; }
 wl-copy <"$file"
 
 (

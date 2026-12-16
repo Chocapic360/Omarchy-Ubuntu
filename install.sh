@@ -49,6 +49,7 @@ OPTIONAL=(
   hyprpicker
   hyprsunset
   satty
+  flameshot
   fonts-noto-color-emoji
 )
 

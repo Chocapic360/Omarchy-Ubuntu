@@ -135,7 +135,7 @@ if [[ -f $STATE_DIR/added-to-video-group ]]; then
   rm -f "$STATE_DIR/added-to-video-group"
 fi
 
-rm -rf "$STATE_DIR/current"
+rm -rf "$STATE_DIR/current" "$STATE_DIR/flameshot"
 
 # Wallpaper Engine support: the compiled renderer, its still images and the picker's list
 pkill -x -u "$UID" omu-bg-live || true

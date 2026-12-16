@@ -72,7 +72,7 @@ Press **Super + K** to search every shortcut. The essentials:
 | Super + T / F | Toggle floating / full screen |
 | Super + C / V | Universal copy / paste |
 | Super + Ctrl + V | Clipboard history |
-| Print | Screenshot a region (copied and saved to ~/Pictures/Screenshots) |
+| Print | Screenshot a region (copied and saved to ~/Pictures/Screenshots). With flameshot: drag, adjust, Enter |
 | Super + Ctrl + Space | Wallpaper picker |
 | Super + L | Lock |
 
