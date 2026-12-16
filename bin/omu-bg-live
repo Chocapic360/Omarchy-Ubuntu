@@ -1,0 +1,115 @@
+#!/bin/bash
+# omu-bg-live: draws the current Wallpaper Engine item and keeps it running.
+# Started by omu-bg-restore. On battery it stops the animation, leaving swaybg's still image.
+# The renderer pauses by itself while a window is full screen.
+state="$HOME/.config/omarchy-ubuntu/current"
+renderer="$HOME/.local/share/omarchy-ubuntu/linux-wallpaperengine/linux-wallpaperengine"
+log="${XDG_RUNTIME_DIR:-/tmp}/omu-bg-live.log"
+item=$(readlink -f "$state/wallpaper-engine")
+[[ -x $renderer && -f $item/project.json ]] || exit 0
+
+mode=$(cat "$state/background-mode" 2>/dev/null || echo fill)
+still="$HOME/.config/omarchy-ubuntu/stills/$(basename "$item").png"
+new_still="${still%.png}.new.png"
+assets="$item/../../../../common/wallpaper_engine/assets"
+pid="" monitors="" failures=0 started=0 size=0
+
+on_battery() {
+  local ac found=1
+  for ac in /sys/class/power_supply/A{C,DP}*/online; do
+    [[ -f $ac ]] || continue
+    [[ $(<"$ac") == 1 ]] && return 1
+    found=0
+  done
+  return $found # no charger at all (desktop): not on battery
+}
+
+start_renderer() {
+  # --option=value, because the Chromium inside reorders "--option value" arguments
+  local args=(--silent --fps=30) monitor
+  [[ -d $assets ]] && args+=(--assets-dir="$(readlink -f "$assets")")
+  rm -f "$new_still"
+  local on=$monitors
+  # Without a still image yet, first run until one is saved: on one monitor, because the
+  # screenshot covers all of them, and even behind a full-screen window
+  if [[ ! -s $still ]]; then
+    args+=(--screenshot="$new_still" --no-fullscreen-pause)
+    on=$(jq -r 'first(.[] | select(.focused)) // .[0] | .name' <<<"$json")
+  fi
+  for monitor in $on; do
+    args+=(--scaling="$mode" --screen-root="$monitor" --bg="$item")
+  done
+  "$renderer" "${args[@]}" >"$log" 2>&1 &
+  pid=$! started=$SECONDS size=0
+}
+
+stop_renderer() {
+  [[ -n $pid ]] || return
+  kill "$pid" 2>/dev/null
+  for _ in {1..20}; do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
+  kill -9 "$pid" 2>/dev/null
+  wait "$pid" 2>/dev/null
+  pid=""
+}
+
+# Swap the animation for the still image, without a flash in between
+show_still() {
+  omu-bg-restore --still
+  sleep 0.5
+  stop_renderer
+}
+
+# The renderer saved a still: once it's completely written, use it for the lock screen
+save_still() {
+  local now
+  [[ -s $new_still ]] || return
+  now=$(stat -c %s "$new_still")
+  if [[ $now == "$size" ]]; then
+    mv "$new_still" "$still"
+    ln -sfn "$still" "$state/background"
+    show_still # the main loop then starts the renderer again, with pausing on
+  fi
+  size=$now
+}
+
+give_up() {
+  local old=()
+  [[ -f $state/previous ]] && mapfile -t old <"$state/previous"
+  if [[ ! -s $still && -e ${old[0]} ]]; then
+    notify-send -a omu-wallpaper "This wallpaper doesn't work" "Going back to the previous one. Details: $log"
+    setsid omu-bg-set "${old[@]}" >/dev/null 2>&1 &
+  else
+    notify-send -a omu-wallpaper "The animated wallpaper stopped" "Showing a still image instead. Details: $log"
+  fi
+  exit 1
+}
+
+trap 'stop_renderer; rm -f "$new_still"; exit 0' TERM INT
+
+while :; do
+  json=$(hyprctl monitors -j 2>/dev/null) || { stop_renderer; exit 0; } # Hyprland is gone
+  now=$(jq -r '.[].name' <<<"$json" 2>/dev/null | sort)
+  if [[ $now != "$monitors" ]]; then
+    stop_renderer
+    monitors=$now
+  fi
+
+  if [[ -n $pid ]]; then
+    save_still
+    if [[ -n $pid ]] && ! kill -0 "$pid" 2>/dev/null; then
+      pid=""
+      ((SECONDS - started > 60)) && failures=0
+      ((++failures >= 3)) && give_up
+    fi
+  fi
+
+  # Even on battery, run until there's a still image to show
+  if [[ -n $monitors ]] && { ! on_battery || [[ ! -s $still ]]; }; then
+    [[ -n $pid ]] || start_renderer
+  elif [[ -n $pid ]]; then
+    show_still
+  fi
+
+  sleep 2 &
+  wait $!
+done

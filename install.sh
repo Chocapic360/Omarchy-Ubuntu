@@ -5,6 +5,9 @@
 #
 #   ./install.sh               full install
 #   ./install.sh --links-only  only refresh symlinks (used by "Update > This setup")
+#   ./install.sh --wallpaper-engine
+#                              only add Wallpaper Engine support: installs build packages
+#                              and compiles linux-wallpaperengine (about 2-10 minutes)
 
 set -euo pipefail
 
@@ -14,6 +17,8 @@ THEME="purple-catppuccin"
 STATE_DIR="$HOME/.config/omarchy-ubuntu"
 LINKS_ONLY=false
 [[ ${1:-} == "--links-only" ]] && LINKS_ONLY=true
+WALLPAPER_ENGINE=false
+[[ ${1:-} == "--wallpaper-engine" ]] && WALLPAPER_ENGINE=true
 
 bold() { printf '\033[1;35m%s\033[0m\n' "$*"; }
 warn() { printf '\033[1;33m! %s\033[0m\n' "$*"; }
@@ -34,6 +39,7 @@ REQUIRED=(
   yaru-theme-gtk yaru-theme-icon
   xdg-desktop-portal-gtk
   curl xz-utils fontconfig
+  python3-gi gir1.2-gtk-4.0 gir1.2-gtk4layershell-1.0
 )
 
 # Nice to have: installed when Ubuntu has them, skipped otherwise
@@ -45,6 +51,21 @@ OPTIONAL=(
   satty
   fonts-noto-color-emoji
 )
+
+# For --wallpaper-engine: what linux-wallpaperengine needs to compile, and ffmpeg for stills.
+# libjack-jackd2-dev is there so apt doesn't pick libjack-dev, which would replace the
+# libjack-jackd2-0 that Waybar uses.
+RENDERER_PACKAGES=(
+  build-essential cmake git pkg-config ffmpeg jq
+  libjack-jackd2-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libgl-dev
+  libglew-dev freeglut3-dev libsdl2-dev liblz4-dev zlib1g-dev libavcodec-dev libavformat-dev
+  libavutil-dev libswscale-dev libxxf86vm-dev libglm-dev libglfw3-dev libmpv-dev libpulse-dev
+  libfftw3-dev libfreetype-dev libdbus-1-dev libwayland-dev wayland-protocols libegl-dev
+  libgmp-dev libpng-dev
+)
+RENDERER_URL="https://github.com/Almamu/linux-wallpaperengine.git"
+RENDERER_COMMIT="a0ddce586e9ff12e9d31ca6b103f6036cc1b68fe"
+RENDERER_DIR="$HOME/.local/share/omarchy-ubuntu/linux-wallpaperengine"
 
 # Only one graphical polkit agent is needed; take the first one available.
 # hyprpolkitagent first: polkit-gnome segfaults when it shows its dialog under Hyprland.
@@ -108,14 +129,72 @@ install_packages() {
   bold "==> Installing ${#to_install[@]} packages"
   sudo apt-get install -y "${to_install[@]}"
 
+  record_new_packages "$before"
+}
+
+# Add the packages installed since $1 (an installed_package_list) to the list
+record_new_packages() {
   mkdir -p "$STATE_DIR"
-  LC_ALL=C comm -13 <(echo "$before") <(installed_package_list) >>"$STATE_DIR/installed-packages"
+  LC_ALL=C comm -13 <(echo "$1") <(installed_package_list) >>"$STATE_DIR/installed-packages"
   LC_ALL=C sort -u -o "$STATE_DIR/installed-packages" "$STATE_DIR/installed-packages"
   sed -i '/^$/d' "$STATE_DIR/installed-packages"
 }
 
 installed_package_list() {
   dpkg-query -W -f='${db:Status-Abbrev} ${binary:Package}\n' | awk '$1 == "ii" {print $2}' | LC_ALL=C sort
+}
+
+# linux-wallpaperengine isn't packaged for Ubuntu, so compile a known-good commit and keep
+# only the files it needs to run
+install_wallpaper_engine() {
+  if [[ $(cat "$RENDERER_DIR/commit" 2>/dev/null) == "$RENDERER_COMMIT" ]]; then
+    bold "==> linux-wallpaperengine is already installed"
+    return
+  fi
+
+  local pkg missing=() before
+  for pkg in "${RENDERER_PACKAGES[@]}"; do
+    [[ $(dpkg-query -W -f='${db:Status-Abbrev}' "$pkg" 2>/dev/null) == ii* ]] || missing+=("$pkg")
+  done
+  if ((${#missing[@]})); then
+    bold "==> Installing what linux-wallpaperengine needs to compile"
+    sudo apt-get update -qq
+    if apt-get -s install "${missing[@]}" | grep '^Remv'; then
+      die "apt would remove the packages above to install these, so nothing was changed."
+    fi
+    before=$(installed_package_list)
+    sudo apt-get install -y "${missing[@]}"
+    record_new_packages "$before"
+  fi
+
+  local build="$HOME/.cache/omarchy-ubuntu/build" log="$HOME/.cache/omarchy-ubuntu/build.log" file
+  bold "==> Compiling linux-wallpaperengine (log: $log)"
+  rm -rf "$build"
+  mkdir -p "$build/src"
+  {
+    git -C "$build/src" init -q &&
+      git -C "$build/src" fetch -q --depth 1 "$RENDERER_URL" "$RENDERER_COMMIT" &&
+      git -C "$build/src" checkout -q FETCH_HEAD &&
+      git -C "$build/src" submodule update -q --init --recursive --depth 1 &&
+      cmake -S "$build/src" -B "$build/out" -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$build/install" &&
+      cmake --build "$build/out" -j "$(nproc)" &&
+      cmake --install "$build/out" --strip &&
+      strip --strip-unneeded "$build/install/libcef.so"
+  } >"$log" 2>&1 || die "It didn't compile. The last lines of $log say why; the rest of the setup still works."
+
+  rm -rf "$RENDERER_DIR"
+  mkdir -p "$RENDERER_DIR/lib"
+  for file in linux-wallpaperengine liblinux-wallpaperengine-lib.so libcef.so libEGL.so libGLESv2.so \
+    icudtl.dat resources.pak chrome_100_percent.pak chrome_200_percent.pak v8_context_snapshot.bin locales; do
+    cp -r "$build/install/$file" "$RENDERER_DIR/"
+  done
+  cp -P "$build"/install/lib/libkissfft-float.so* "$RENDERER_DIR/lib/"
+  cp "$build/src/LICENSE" "$RENDERER_DIR/"
+  if ldd "$RENDERER_DIR/linux-wallpaperengine" | grep 'not found'; then
+    die "linux-wallpaperengine is missing the libraries above."
+  fi
+  echo "$RENDERER_COMMIT" >"$RENDERER_DIR/commit"
+  rm -rf "$build"
 }
 
 # Setup > Defaults changes ~/.config/mimeapps.list, which GNOME reads too.
@@ -257,6 +336,12 @@ verify_config() {
       warn "Hyprland reported config problems (see above). Run 'hyprctl configerrors' after logging in."
   fi
 }
+
+if $WALLPAPER_ENGINE; then
+  install_wallpaper_engine
+  bold "==> Done. Press Super + Ctrl + Space, then L, to choose wallpapers for the picker."
+  exit 0
+fi
 
 if ! $LINKS_ONLY; then
   install_packages

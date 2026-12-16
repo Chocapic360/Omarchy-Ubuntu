@@ -1,8 +1,19 @@
 #!/bin/bash
-# omu-bg-restore: (re)start swaybg with the current wallpaper. Runs at login.
+# omu-bg-restore: (re)start the current wallpaper. Runs at login.
+# Usage: omu-bg-restore [--still]   (--still: only the still image, used by omu-bg-live)
 state="$HOME/.config/omarchy-ubuntu/current"
 mode=$(cat "$state/background-mode" 2>/dev/null || echo fit)
 fill=$(cat "$state/theme/background-color" 2>/dev/null || echo "#0a0612")
 
+if [[ $1 != --still ]]; then
+  pkill -x -u "$UID" omu-bg-live
+  for _ in {1..30}; do pgrep -x -u "$UID" omu-bg-live >/dev/null || break; sleep 0.1; done
+fi
+
 pkill -x swaybg
 setsid swaybg -i "$state/background" -m "$mode" -c "$fill" >/dev/null 2>&1 &
+
+# Wallpaper Engine items are drawn on top of the still image
+if [[ $1 != --still && -e $state/wallpaper-engine ]]; then
+  setsid omu-bg-live >/dev/null 2>&1 &
+fi

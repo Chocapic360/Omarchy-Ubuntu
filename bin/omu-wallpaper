@@ -1,0 +1,463 @@
+#!/usr/bin/python3
+# omu-wallpaper: wallpaper picker (Super + Ctrl + Space).
+# Usage: omu-wallpaper [--library]
+# Picker: the theme's backgrounds plus the Wallpaper Engine items you included.
+# Library (L): every Wallpaper Engine item you're subscribed to; Space includes one in the picker.
+# Python rather than bash because it needs GTK. Exits 3 when GTK's layer-shell isn't installed.
+import ctypes
+import json
+import os
+import re
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+try:
+    ctypes.CDLL("libgtk4-layer-shell.so.0")  # has to be loaded before GTK loads libwayland
+    import gi
+
+    gi.require_version("Gdk", "4.0")
+    gi.require_version("Gtk", "4.0")
+    gi.require_version("Gtk4LayerShell", "1.0")
+    from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk, Gtk4LayerShell as Shell
+except (ImportError, OSError, ValueError) as e:
+    print(f"omu-wallpaper: {e}", file=sys.stderr)
+    sys.exit(3)
+
+HOME = Path.home()
+CONFIG = HOME / ".config/omarchy-ubuntu"
+STATE = CONFIG / "current"
+CHOSEN = CONFIG / "wallpapers"  # one Workshop ID per line, "# title" after it
+RENDERER = HOME / ".local/share/omarchy-ubuntu/linux-wallpaperengine/linux-wallpaperengine"
+STEAM = [
+    HOME / ".local/share/Steam",
+    HOME / ".steam/steam",
+    HOME / "snap/steam/common/.local/share/Steam",
+    HOME / ".var/app/com.valvesoftware.Steam/.local/share/Steam",
+]
+APP_ID = "431960"  # Wallpaper Engine on Steam
+IMAGES = {".png", ".jpg", ".jpeg", ".webp"}
+BIG, SMALL, TILE = (480, 300), (320, 200), (224, 140)
+
+CSS = """
+window { background: transparent; }
+.panel { background: alpha(@background, 0.95); border: 2px solid @accent; padding: 20px;
+         color: @foreground; font-family: "JetBrainsMono Nerd Font", monospace; }
+.title { font-size: 18px; font-weight: bold; }
+.hint { color: @muted; font-size: 13px; }
+.card { border: 3px solid transparent; background: @surface; }
+.card.side { opacity: 0.55; }
+.card.current { border-color: @accent; }
+flowboxchild { padding: 6px; border-radius: 0; background: transparent; outline: none; }
+flowboxchild:selected { background: @surface; }
+flowboxchild.unsupported { opacity: 0.4; }
+.tile { border: 3px solid transparent; background: @surface; }
+.included .tile { border-color: @accent; }
+.name { font-size: 12px; color: @foreground; }
+.kind { font-size: 11px; color: @muted; }
+.included .kind { color: @accent; }
+entry, dropdown > button { background: @surface; color: @foreground; border-radius: 0;
+                           border: none; box-shadow: none; }
+"""
+
+
+class Item:
+    """A wallpaper: an image file, or a Wallpaper Engine item folder."""
+
+    def __init__(self, path, title, kind, preview):
+        self.path, self.title, self.kind, self.preview = path, title, kind, preview
+        self.id = path.name
+        self.supported = kind in ("image", "scene", "video")
+
+    def picture(self):
+        still = CONFIG / "stills" / f"{self.id}.png"
+        return still if self.kind != "image" and still.is_file() else self.preview
+
+
+def theme_images():
+    folder = STATE / "theme/backgrounds"
+    files = sorted(folder.iterdir()) if folder.is_dir() else []
+    return [Item(f.resolve(), f.stem, "image", f) for f in files if f.suffix.lower() in IMAGES]
+
+
+def workshop_items():
+    libraries = set()
+    for steam in STEAM:
+        vdf = steam / "steamapps/libraryfolders.vdf"
+        if vdf.is_file():
+            libraries.add(steam.resolve())
+            for path in re.findall(r'"path"\s+"(.+)"', vdf.read_text(errors="replace")):
+                libraries.add(Path(path.replace("\\\\", "\\")).resolve())
+    items = []
+    for library in libraries:
+        for project in library.glob(f"steamapps/workshop/content/{APP_ID}/*/project.json"):
+            try:
+                data = json.loads(project.read_text(encoding="utf-8-sig", errors="replace"))
+            except (OSError, ValueError):
+                continue  # still downloading, or broken
+            kind = str(data.get("type") or "preset").lower()
+            title = str(data.get("title") or project.parent.name)
+            preview = project.parent / str(data.get("preview") or "preview.jpg")
+            items.append(Item(project.parent, title, kind, preview))
+    return sorted(items, key=lambda i: i.title.casefold())
+
+
+def load_chosen():
+    try:
+        lines = CHOSEN.read_text().splitlines()
+    except OSError:
+        return []
+    return [line.split()[0] for line in lines if line.strip() and not line.startswith("#")]
+
+
+def save_chosen(ids, items):
+    titles = {i.id: " ".join(i.title.split()) for i in items}
+    text = "# Wallpaper Engine items shown in the picker (Super + Ctrl + Space)\n"
+    text += "".join(f"{id}  # {titles[id]}\n" if id in titles else f"{id}\n" for id in ids)
+    CHOSEN.parent.mkdir(parents=True, exist_ok=True)
+    temporary = CHOSEN.with_suffix(".new")
+    temporary.write_text(text)
+    temporary.replace(CHOSEN)
+
+
+def cropped(path, size):
+    """The picture scaled and cropped to exactly `size` (the first frame of a GIF)."""
+    width, height = size
+    source = GdkPixbuf.Pixbuf.new_from_file(str(path))
+    scale = max(width / source.get_width(), height / source.get_height())
+    w = max(width, round(source.get_width() * scale))
+    h = max(height, round(source.get_height() * scale))
+    source = source.scale_simple(w, h, GdkPixbuf.InterpType.BILINEAR)
+    return source.new_subpixbuf((w - width) // 2, (h - height) // 2, width, height)
+
+
+class Picker(Gtk.ApplicationWindow):
+    def __init__(self, app, library=False):
+        super().__init__(application=app)
+        self.loader = ThreadPoolExecutor(4)
+        self.setter = ThreadPoolExecutor(1)  # wallpaper changes, one at a time and in order
+        self.textures = {}
+        self.previewed = False
+        self.workshop = workshop_items()
+        self.chosen = load_chosen()
+        self.original = self.current_wallpaper()
+
+        Shell.init_for_window(self)
+        Shell.set_namespace(self, "omu-wallpaper")
+        Shell.set_layer(self, Shell.Layer.OVERLAY)
+        Shell.set_keyboard_mode(self, Shell.KeyboardMode.EXCLUSIVE)
+
+        self.stack = Gtk.Stack(hhomogeneous=False, vhomogeneous=False)
+        self.stack.add_css_class("panel")
+        self.stack.add_named(self.build_picker(), "picker")
+        self.stack.add_named(self.build_library(), "library")
+        self.set_child(self.stack)
+
+        keys = Gtk.EventControllerKey(propagation_phase=Gtk.PropagationPhase.CAPTURE)
+        keys.connect("key-pressed", lambda _c, key, _code, mods: self.on_key(key, mods))
+        self.add_controller(keys)
+
+        self.refresh_picker(select=self.original[0])
+        if library:
+            self.show_library()
+
+    # --- wallpaper changes
+
+    def current_wallpaper(self):
+        link = STATE / "wallpaper-engine"
+        path = (link if link.is_symlink() else STATE / "background").resolve()
+        try:
+            mode = (STATE / "background-mode").read_text().strip()
+        except OSError:
+            mode = ""
+        return path, mode
+
+    def set_wallpaper(self, path, mode=""):
+        command = ["omu-bg-set", str(path)] + ([mode] if mode else [])
+        self.setter.submit(subprocess.run, command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def finish(self, apply=False):
+        item = self.items[self.index] if apply and self.items else None
+        if item:
+            # Keep the mode of the wallpaper that was already set (it may be a custom 'fill')
+            self.set_wallpaper(item.path, self.original[1] if item.path == self.original[0] else "")
+        elif self.previewed:
+            self.set_wallpaper(*self.original)
+        self.set_visible(False)
+        self.loader.shutdown(wait=False, cancel_futures=True)
+        self.close()
+
+    # --- pictures
+
+    def load(self, item, size, picture):
+        path = item.picture()
+        picture.want = key = (str(path), size)
+        picture.set_paintable(self.textures.get(key))
+        if key in self.textures:
+            return
+
+        def done(pixbuf):
+            self.textures[key] = Gdk.Texture.new_for_pixbuf(pixbuf) if pixbuf else None
+            if picture.want == key:
+                picture.set_paintable(self.textures[key])
+
+        def work():
+            try:
+                pixbuf = cropped(path, size)
+            except GLib.Error:
+                pixbuf = None
+            GLib.idle_add(done, pixbuf)
+
+        self.loader.submit(work)
+
+    # --- picker: the selected wallpaper in the middle, its neighbours on both sides
+
+    def build_picker(self):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        self.cards = Gtk.Box(spacing=16, halign=Gtk.Align.CENTER)
+        self.title_label = Gtk.Label(css_classes=["title"], ellipsize=3, max_width_chars=60)
+        hint = "← → cycle    Enter apply    L Wallpaper Engine library    Esc cancel"
+        box.append(self.cards)
+        box.append(self.title_label)
+        box.append(Gtk.Label(label=hint, css_classes=["hint"]))
+        wheel = Gtk.EventControllerScroll(
+            flags=Gtk.EventControllerScrollFlags.BOTH_AXES | Gtk.EventControllerScrollFlags.DISCRETE
+        )
+        wheel.connect("scroll", lambda _c, dx, dy: self.step(1 if dx + dy > 0 else -1) or True)
+        box.add_controller(wheel)
+        return box
+
+    def refresh_picker(self, select=None):
+        by_id = {i.id: i for i in self.workshop if i.supported}
+        self.items = theme_images() + [by_id[id] for id in self.chosen if id in by_id]
+        paths = [i.path for i in self.items]
+        self.index = paths.index(select) if select in paths else 0
+        self.draw_cards()
+
+    def step(self, by):
+        if self.items:
+            self.index = (self.index + by) % len(self.items)
+            self.draw_cards()
+
+    def draw_cards(self):
+        while child := self.cards.get_first_child():
+            self.cards.remove(child)
+        count = len(self.items)
+        if not count:
+            self.title_label.set_label("No wallpapers yet")
+            return
+        monitors = self.get_display().get_monitors()
+        narrow = any(m.get_geometry().width < 1860 for m in monitors)
+        most = 1 if narrow else 2
+        for offset in range(-min(most, (count - 1) // 2), min(most, count // 2) + 1):
+            item = self.items[(self.index + offset) % count]
+            size = SMALL if offset else BIG
+            card = Gtk.Picture(width_request=size[0], height_request=size[1], valign=Gtk.Align.CENTER)
+            card.set_css_classes(["card", "side" if offset else "current"])
+            self.load(item, size, card)
+            click = Gtk.GestureClick()
+            click.connect("released", lambda _g, _n, _x, _y, o=offset: self.step(o) if o else self.finish(True))
+            card.add_controller(click)
+            self.cards.append(card)
+        # Load the next ones in advance, so cycling doesn't show empty cards
+        for offset in range(-most - 1, most + 2):
+            for size in (BIG, SMALL):
+                self.load(self.items[(self.index + offset) % count], size, Gtk.Picture())
+        self.title_label.set_label(f"{self.items[self.index].title}  ({self.index + 1}/{count})")
+
+    # --- library: choose which Wallpaper Engine items the picker shows
+
+    def build_library(self):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        bar = Gtk.Box(spacing=12)
+        self.search = Gtk.SearchEntry(placeholder_text="Search (/)", hexpand=True)
+        self.filters = ["All", "In picker", "Scene", "Video"]
+        self.filter = Gtk.DropDown.new_from_strings(self.filters)
+        self.filter.set_focusable(False)
+        self.count_label = Gtk.Label(css_classes=["hint"])
+        for widget in (self.search, self.filter, self.count_label):
+            bar.append(widget)
+        self.grid = Gtk.FlowBox(
+            homogeneous=True, min_children_per_line=4, max_children_per_line=4,
+            selection_mode=Gtk.SelectionMode.BROWSE, activate_on_single_click=False,
+            valign=Gtk.Align.START,
+        )
+        self.grid.set_filter_func(self.matches)
+        self.search.connect("search-changed", lambda _e: self.refilter())
+        self.filter.connect("notify::selected", lambda *_: self.refilter())
+        for item in self.workshop:
+            self.grid.append(self.build_tile(item))
+        scroller = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+        scroller.set_size_request(1040, 640)
+        scroller.set_child(self.grid)
+        self.library_hint = Gtk.Label(css_classes=["hint"])
+        self.library_hint.set_label("Space include in picker    Enter preview    F filter    / search    Esc back")
+        if not self.workshop:
+            self.library_hint.set_label("No Wallpaper Engine items found: subscribe to some on Steam    Esc back")
+        elif not RENDERER.exists():
+            self.library_hint.set_label("Run ./install.sh --wallpaper-engine first, then these will work    Esc back")
+        for widget in (bar, scroller, self.library_hint):
+            box.append(widget)
+        return box
+
+    def build_tile(self, item):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, halign=Gtk.Align.CENTER)
+        picture = Gtk.Picture(width_request=TILE[0], height_request=TILE[1], css_classes=["tile"])
+        box.append(picture)
+        box.append(Gtk.Label(label=item.title, css_classes=["name"], ellipsize=3, max_width_chars=26))
+        kind = Gtk.Label(css_classes=["kind"])
+        box.append(kind)
+        child = Gtk.FlowBoxChild(child=box)
+        child.item, child.picture, child.kind_label = item, picture, kind
+        click = Gtk.GestureClick()
+        click.connect("released", lambda *_: self.toggle(child))
+        child.add_controller(click)
+        self.mark(child)
+        return child
+
+    def mark(self, child):
+        item, included = child.item, child.item.id in self.chosen
+        child.set_css_classes(["included"] if included else [] if item.supported else ["unsupported"])
+        text = item.kind if item.supported else f"{item.kind}: not supported"
+        child.kind_label.set_label(f"✓ {text}" if included else text)
+
+    def tiles(self):
+        index = 0
+        while child := self.grid.get_child_at_index(index):
+            yield child
+            index += 1
+
+    def matches(self, child):
+        wanted = self.filters[self.filter.get_selected()]
+        if wanted == "In picker" and child.item.id not in self.chosen:
+            return False
+        if wanted in ("Scene", "Video") and child.item.kind != wanted.lower():
+            return False
+        return self.search.get_text().casefold() in child.item.title.casefold()
+
+    def refilter(self):
+        self.grid.invalidate_filter()
+        first = next((c for c in self.tiles() if self.matches(c)), None)
+        if first:
+            self.grid.select_child(first)
+
+    def update_count(self):
+        shown = sum(1 for c in self.tiles() if c.item.id in self.chosen)
+        self.count_label.set_label(f"{shown} of {len(self.workshop)} in picker")
+
+    def show_library(self):
+        for child in self.tiles():
+            self.load(child.item, TILE, child.picture)
+        self.update_count()
+        self.stack.set_visible_child_name("library")
+        self.refilter()
+        self.focus_grid()
+
+    def show_picker(self):
+        current = self.items[self.index].path if self.items else None
+        self.refresh_picker(select=current)
+        self.stack.set_visible_child_name("picker")
+        self.set_default_size(-1, -1)  # shrink back from the library's size
+
+    def focus_grid(self):
+        selected = self.grid.get_selected_children()
+        if selected:
+            selected[0].grab_focus()
+
+    def toggle(self, child):
+        item = child.item
+        if not item.supported:
+            return
+        if item.id in self.chosen:
+            self.chosen.remove(item.id)
+        else:
+            self.chosen.append(item.id)
+        save_chosen(self.chosen, self.workshop)
+        self.mark(child)
+        self.update_count()
+
+    def preview(self, child):
+        if child.item.supported and RENDERER.exists():
+            self.previewed = True
+            self.set_wallpaper(child.item.path)
+
+    # --- keyboard
+
+    def on_key(self, key, mods):
+        name = Gdk.keyval_name(key)
+        if mods & (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.ALT_MASK | Gdk.ModifierType.SUPER_MASK):
+            return False
+        if self.stack.get_visible_child_name() == "picker":
+            return self.on_picker_key(name)
+        return self.on_library_key(name)
+
+    def on_picker_key(self, name):
+        if name in ("Left", "ISO_Left_Tab"):
+            self.step(-1)
+        elif name in ("Right", "Tab"):
+            self.step(1)
+        elif name in ("Return", "KP_Enter"):
+            self.finish(apply=True)
+        elif name in ("l", "L"):
+            self.show_library()
+        elif name in ("Escape", "q"):
+            self.finish()
+        else:
+            return False
+        return True
+
+    def on_library_key(self, name):
+        focus = self.get_focus()
+        typing = focus is not None and focus.is_ancestor(self.search)
+        if name == "Escape":
+            if typing:
+                self.search.set_text("")
+                self.focus_grid()
+            else:
+                self.show_picker()
+        elif typing and name in ("Return", "KP_Enter", "Down", "Tab"):
+            self.focus_grid()
+        elif typing:
+            return False
+        elif name == "slash":
+            self.search.grab_focus()
+        elif name in ("f", "F"):
+            self.filter.set_selected((self.filter.get_selected() + 1) % len(self.filters))
+            self.focus_grid()
+        elif name in ("space", "Return", "KP_Enter"):
+            for child in self.grid.get_selected_children():
+                self.toggle(child) if name == "space" else self.preview(child)
+        else:
+            return False
+        return True
+
+
+class App(Gtk.Application):
+    def __init__(self, library=False):
+        super().__init__(application_id="io.github.omarchy_ubuntu.Wallpaper")
+        self.library = library
+        self.window = None
+
+    def do_activate(self):
+        # Pressing the shortcut again while the picker is open closes it
+        if self.window:
+            self.window.finish()
+            return
+        css = Gtk.CssProvider()
+        try:
+            colors = (STATE / "theme/waybar.css").read_text()
+        except OSError:
+            colors = ("@define-color background #0a0612; @define-color surface #1e1530; @define-color muted #6c7086;"
+                      "@define-color foreground #cdd6f4; @define-color accent #cba6f7;")
+        css.load_from_string(colors + CSS)
+        Gtk.StyleContext.add_provider_for_display(
+            Gdk.Display.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_USER
+        )
+        self.window = Picker(self, self.library)
+        self.window.present()
+
+
+if __name__ == "__main__":
+    App("--library" in sys.argv[1:]).run([sys.argv[0]])
+    # A wallpaper change may still be running: Python waits for it before exiting

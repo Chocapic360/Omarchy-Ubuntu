@@ -73,6 +73,9 @@ show_style_menu() {
 }
 
 show_background_menu() {
+  # The picker exits 3 when its GTK libraries aren't installed: use the plain list then
+  omu-wallpaper
+  (($? == 3)) || return
   local dir="$HOME/.config/omarchy-ubuntu/current/theme/backgrounds"
   local choice
   choice=$(find "$dir" -maxdepth 1 -type f \( -iname '*.png' -o -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.webp' \) -printf '%f\n' 2>/dev/null | sort | omu-dmenu -p "Background…" -w 40)

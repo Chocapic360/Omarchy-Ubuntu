@@ -1,13 +1,55 @@
 #!/bin/bash
 # omu-bg-set: set the wallpaper (also used by the lock screen).
 # Usage: omu-bg-set <image> [fit|fill]
-# 'fit' (default) letterboxes using the theme's background colour, so 16:9 art isn't cropped on 16:10.
-image="$(readlink -f "$1")"
-mode="${2:-fit}"
+#        omu-bg-set <Wallpaper Engine item folder> [fill|fit]
+# 'fit' (default for images) letterboxes using the theme's background colour, so 16:9 art
+# isn't cropped on 16:10. Wallpaper Engine items fill the screen by default.
+source="$(readlink -f "$1")"
 state="$HOME/.config/omarchy-ubuntu/current"
-
-[[ -f $image ]] || { echo "No such image: $1" >&2; exit 1; }
+stills="$HOME/.config/omarchy-ubuntu/stills"
+renderer="$HOME/.local/share/omarchy-ubuntu/linux-wallpaperengine/linux-wallpaperengine"
 mkdir -p "$state"
+
+# Wallpaper Engine items also need a still image, for the lock screen and for battery power.
+# Videos get a frame from the video; scenes get one from omu-bg-live once they're drawn, and
+# show the Workshop preview until then.
+still_for() {
+  local dir="$1" still file length
+  still="$stills/$(basename "$dir").png"
+  mkdir -p "$stills"
+  if [[ ! -s $still && $type == video ]] && command -v ffmpeg >/dev/null; then
+    file="$dir/$(jq -r '.file' "$dir/project.json")"
+    length=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$file" 2>/dev/null)
+    ffmpeg -nostdin -v error -y -ss "$(awk -v l="${length:-0}" 'BEGIN { print l / 4 }')" \
+      -i "$file" -frames:v 1 "$still" 2>/dev/null || rm -f "$still"
+  fi
+  [[ -s $still ]] && { echo "$still"; return; }
+  # As PNG, because the lock screen can't show a GIF
+  file="$dir/$(jq -r '.preview' "$dir/project.json")"
+  ffmpeg -nostdin -v error -y -i "$file" -frames:v 1 "$stills/preview.png" 2>/dev/null &&
+    file="$stills/preview.png"
+  echo "$file"
+}
+
+if [[ -f $source/project.json ]]; then
+  mode="${2:-fill}"
+  type=$(jq -r '.type // "" | ascii_downcase' "$source/project.json")
+  [[ $type == scene || $type == video ]] || { echo "Only scene and video wallpapers work, not '${type:-preset}': $1" >&2; exit 1; }
+  [[ -x $renderer ]] || { echo "Wallpaper Engine support isn't installed: run ./install.sh --wallpaper-engine" >&2; exit 1; }
+  image=$(still_for "$source")
+elif [[ -f $source ]]; then
+  mode="${2:-fit}"
+  image="$source"
+else
+  echo "No such image or Wallpaper Engine item: $1" >&2
+  exit 1
+fi
+
+# Remember what was set before, so omu-bg-live can go back if this one doesn't work
+old=$(readlink "$state/wallpaper-engine" || readlink "$state/background")
+[[ -n $old && $old != "$source" ]] && printf '%s\n%s\n' "$old" "$(cat "$state/background-mode" 2>/dev/null)" >"$state/previous"
+
 ln -sfn "$image" "$state/background"
 echo "$mode" >"$state/background-mode"
+if [[ -d $source ]]; then ln -sfn "$source" "$state/wallpaper-engine"; else rm -f "$state/wallpaper-engine"; fi
 omu-bg-restore

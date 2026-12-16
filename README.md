@@ -46,7 +46,7 @@ This adds a second session; it doesn't change your GNOME one.
 
 To undo it:
 
-- `./uninstall.sh` removes every link and the login entry, restores the backups and your default apps. The packages stay installed, so their autostart overrides and masked services stay too, and GNOME keeps behaving as before.
+- `./uninstall.sh` removes every link, the compiled Wallpaper Engine renderer and the login entry, restores the backups and your default apps. The packages stay installed, so their autostart overrides and masked services stay too, and GNOME keeps behaving as before.
 - `./uninstall.sh --packages` also purges every package `install.sh` added, dependencies included and nothing else (apt shows the list and asks first). Then it removes the overrides, the masks, the Nerd Font if `install.sh` installed it, and `~/.config/omarchy-ubuntu`.
 
 Not undone: changes you make through the menus (Wi-Fi networks, Bluetooth pairings), screenshots, clipboard history and Hyprland's logs in `~/.cache/hyprland`.
@@ -73,7 +73,26 @@ Press **Super + K** to search every shortcut. The essentials:
 | Super + C / V | Universal copy / paste |
 | Super + Ctrl + V | Clipboard history |
 | Print | Screenshot a region (copied and saved to ~/Pictures/Screenshots) |
+| Super + Ctrl + Space | Wallpaper picker |
 | Super + L | Lock |
+
+## Wallpapers
+
+**Super + Ctrl + Space** (or *Style > Background*) opens the picker: ← → to cycle, Enter to apply, Esc to cancel. It shows the theme's backgrounds plus the [Wallpaper Engine](https://store.steampowered.com/app/431960) items you choose.
+
+To use Wallpaper Engine items, install it on Steam, subscribe to some wallpapers, then run:
+
+```bash
+./install.sh --wallpaper-engine
+```
+
+That installs about 140 build packages and compiles [linux-wallpaperengine](https://github.com/Almamu/linux-wallpaperengine), which takes a few minutes. Then press **L** in the picker for the library, which lists everything you're subscribed to:
+
+- **Space** includes an item in the picker, or takes it out. New subscriptions stay out until you include them. The list is saved in `~/.config/omarchy-ubuntu/wallpapers`.
+- **Enter** previews it on the desktop. Leaving the picker with Esc puts your wallpaper back.
+- **/** searches and **F** filters by type.
+
+Animated wallpapers are muted, run at 30 fps and pause while a window is full screen. On battery and on the lock screen you get a still image. Scenes and videos work; a few scenes have small glitches. Web wallpapers don't: they need Chromium's sandbox, which Ubuntu blocks for programs without an AppArmor profile, and turning the sandbox off isn't safe for pages made by strangers.
 
 ## Default apps
 
