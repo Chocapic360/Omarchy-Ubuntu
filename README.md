@@ -80,6 +80,8 @@ Press **Super + K** to search every shortcut. The essentials:
 
 **Super + Ctrl + Space** (or *Style > Background*) opens the picker: ← → to cycle, Enter to apply, Esc to cancel. It shows the theme's backgrounds plus the [Wallpaper Engine](https://store.steampowered.com/app/431960) items you choose.
 
+![The wallpaper picker: the selected wallpaper in the middle, its neighbours on both sides](docs/wallpaper-picker.jpg)
+
 To use Wallpaper Engine items, install it on Steam, subscribe to some wallpapers, then run:
 
 ```bash
@@ -87,6 +89,8 @@ To use Wallpaper Engine items, install it on Steam, subscribe to some wallpapers
 ```
 
 That installs about 140 build packages and compiles [linux-wallpaperengine](https://github.com/Almamu/linux-wallpaperengine), which takes a few minutes. Then press **L** in the picker for the library, which lists everything you're subscribed to:
+
+![The library: every subscribed item, with the ones included in the picker outlined](docs/wallpaper-library.jpg)
 
 - **Space** includes an item in the picker, or takes it out. New subscriptions stay out until you include them. The list is saved in `~/.config/omarchy-ubuntu/wallpapers`.
 - **Enter** previews it on the desktop. Leaving the picker with Esc puts your wallpaper back.
@@ -160,4 +164,4 @@ The wallpaper is 16:9 and the laptop screen is 16:10, so it's shown in `fit` mod
 
 Configs, keybindings, the bar layout, the menu and the keybindings viewer are adapted from [Omarchy](https://github.com/basecamp/omarchy) 3.8 by David Heinemeier Hansson (MIT). Colours from [Catppuccin](https://catppuccin.com). See [LICENSE](LICENSE).
 
-The wallpaper (`themes/purple-catppuccin/backgrounds/1-ascii-hands.png`) is from [Wallhaven](https://wallhaven.cc/w/7jmgey), uploaded by DistroLinux. It isn't covered by this repo's MIT license; its rights belong to the original artist.
+The wallpaper (`themes/purple-catppuccin/backgrounds/1-ascii-hands.png`) is from [Wallhaven](https://wallhaven.cc/w/7jmgey), uploaded by DistroLinux. It isn't covered by this repo's MIT license; its rights belong to the original artist. The Wallpaper Engine items in the screenshots belong to their Steam Workshop authors.
