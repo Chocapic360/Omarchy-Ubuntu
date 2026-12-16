@@ -43,6 +43,10 @@ README.md is the user-facing doc; this file is for working on the repo.
   `dbus-update-activation-environment` can't unset a variable, only blank it.
 - Desktop portals started in one Hyprland session go stale after logout and make the next
   session's apps hang (Waybar never draws its bar). `omu-session` stops them on exit.
+- A portal backend that fails at logout leaves its D-Bus activation request pending for 2 minutes, and
+  a login in that time queues behind it: Waybar waits 25 s, then exits. `omu-autostart` restarts the
+  portals through systemd (which answers the request) before starting Waybar, SwayOSD and the polkit
+  agent. Start anything else that uses portals from there, not from its own `exec-once`.
 - Backlight writes (brightness keys, SwayOSD) need the user in the `video` group (Ubuntu's udev rules).
 - `policykit-1-gnome`'s agent segfaults when it shows its dialog under Hyprland. Prefer
   `hyprpolkitagent` (`/usr/libexec/hyprpolkitagent`).

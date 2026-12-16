@@ -1,0 +1,39 @@
+#!/bin/bash
+# omu-autostart: at login, get the desktop portals working, then start the apps that wait for them (Waybar, SwayOSD, polkit agent).
+
+# Share only the variables apps need with systemd/dbus (not --all), so nothing
+# Hyprland-specific like ADW_DEBUG_COLOR_SCHEME can leak into a later GNOME login.
+# omu-session removes them again when Hyprland exits.
+dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP \
+  XDG_SESSION_TYPE XDG_SESSION_DESKTOP HYPRLAND_INSTANCE_SIGNATURE ADW_DEBUG_COLOR_SCHEME \
+  QT_QPA_PLATFORM ELECTRON_OZONE_PLATFORM_HINT MOZ_ENABLE_WAYLAND
+
+# At logout the portal backends lose their display and fail. D-Bus then keeps the failed
+# request open for 2 minutes, and anything asking for a portal in that time hangs: Waybar
+# gives up and exits. Starting the backends through systemd answers that request right away.
+# Backends first, because the main portal waits for them.
+backends=(xdg-desktop-portal-gtk.service xdg-desktop-portal-hyprland.service)
+systemctl --user stop xdg-desktop-portal.service "${backends[@]}" 2>/dev/null
+systemctl --user reset-failed xdg-desktop-portal.service "${backends[@]}" 2>/dev/null
+for unit in "${backends[@]}" xdg-desktop-portal.service; do
+  timeout 10 systemctl --user start "$unit" || echo "omu-autostart: $unit didn't start" >&2
+done
+
+# Start Waybar again if it fails, but not when it was closed on purpose (the top bar
+# toggle and omu-restart-waybar end it with SIGTERM: status 143).
+start_waybar() {
+  local status
+  for _ in 1 2 3 4 5; do
+    pgrep -x -u "$UID" waybar >/dev/null && return
+    waybar
+    status=$?
+    [[ $status -eq 0 || $status -eq 143 ]] && return
+    echo "omu-autostart: waybar exited with status $status" >&2
+    sleep 2
+  done
+}
+
+start_waybar &
+omu-polkit-agent &
+command -v swayosd-server >/dev/null && swayosd-server &
+wait
