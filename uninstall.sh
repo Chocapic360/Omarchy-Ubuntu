@@ -139,7 +139,8 @@ rm -rf "$STATE_DIR/current" "$STATE_DIR/flameshot"
 
 # Wallpaper Engine support: the compiled renderer, its still images and the picker's list
 pkill -x -u "$UID" omu-bg-live || true
-rm -rf "$HOME/.local/share/omarchy-ubuntu" "$HOME/.cache/omarchy-ubuntu" "$STATE_DIR/stills" "$STATE_DIR/wallpapers"
+rm -rf "$HOME/.local/share/omarchy-ubuntu" "$HOME/.cache/omarchy-ubuntu" "$STATE_DIR/stills" "$STATE_DIR/wallpapers" \
+  "$STATE_DIR/animate-on-battery"
 
 if $PURGE; then
   if [[ -f $STATE_DIR/font-installed ]]; then

@@ -1,8 +1,10 @@
 #!/bin/bash
 # omu-bg-live: draws the current Wallpaper Engine item and keeps it running.
-# Started by omu-bg-restore. On battery it stops the animation, leaving swaybg's still image.
+# Started by omu-bg-restore. On battery it stops the animation, leaving swaybg's still image,
+# unless ~/.config/omarchy-ubuntu/animate-on-battery exists.
 # The renderer pauses by itself while a window is full screen.
 state="$HOME/.config/omarchy-ubuntu/current"
+battery_setting="$HOME/.config/omarchy-ubuntu/animate-on-battery"
 renderer="$HOME/.local/share/omarchy-ubuntu/linux-wallpaperengine/linux-wallpaperengine"
 log="${XDG_RUNTIME_DIR:-/tmp}/omu-bg-live.log"
 item=$(readlink -f "$state/wallpaper-engine")
@@ -103,8 +105,8 @@ while :; do
     fi
   fi
 
-  # Even on battery, run until there's a still image to show
-  if [[ -n $monitors ]] && { ! on_battery || [[ ! -s $still ]]; }; then
+  # Even on battery, run if the user wants that, or until there's a still image to show
+  if [[ -n $monitors ]] && { [[ -e $battery_setting || ! -s $still ]] || ! on_battery; }; then
     [[ -n $pid ]] || start_renderer
   elif [[ -n $pid ]]; then
     show_still

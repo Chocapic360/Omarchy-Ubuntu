@@ -98,6 +98,8 @@ That installs about 140 build packages and compiles [linux-wallpaperengine](http
 
 Animated wallpapers are muted, run at 30 fps and pause while a window is full screen. On battery and on the lock screen you get a still image. Scenes and videos work; a few scenes have small glitches. Web wallpapers don't: they need Chromium's sandbox, which Ubuntu blocks for programs without an AppArmor profile, and turning the sandbox off isn't safe for pages made by strangers.
 
+To keep them moving on battery too, at the cost of some battery life, run `touch ~/.config/omarchy-ubuntu/animate-on-battery`. Delete that file to go back to a still image. Either way it takes effect within a few seconds.
+
 ## Default apps
 
 Open the menu (Super + Space) and choose **Setup > Defaults** to pick your:
